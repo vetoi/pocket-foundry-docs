@@ -1,0 +1,29 @@
+name: Check docs mirror
+on: workflow_dispatch
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check text and revision
+        run: |
+          base=https://old-bridge-standard.trustworthyapron128.chatgpt.site
+          for file in standard.txt revision.json; do
+            curl -fsS --max-time 20 --max-filesize 262144 "$base/$file" -o "$file"
+          done
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+
+          meta = json.loads(Path('revision.json').read_text(encoding='utf-8'))
+          rows = Path('standard.txt').read_bytes().decode('utf-8').split('\n')
+          assert rows[0] == '# Стандарт «Дороги к Старому мосту»'
+          assert rows[1] == ''
+          assert rows[2] == f"Ревизия: {meta['revision']}"
+          assert rows[3] == f"Последнее обновление (UTC): {meta['updated']}"
+          body = '\n'.join([rows[0], *rows[4:]]).encode('utf-8')
+          assert hashlib.sha256(body).hexdigest() == meta['sha256']
+          print(f"OK: revision {meta['revision']} ({meta['updated']})")
+          PY
