@@ -1,0 +1,70 @@
+name: Sync docs mirror
+on: workflow_dispatch
+permissions:
+  contents: write
+concurrency:
+  group: pocket-foundry-docs
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'vetoi/pocket-foundry-docs' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify and update standard.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          base=https://old-bridge-standard.trustworthyapron128.chatgpt.site
+          for file in standard.txt revision.json; do
+            curl -fsS --retry 2 --max-time 20 --max-filesize 262144 "$base/$file" -o "$file"
+          done
+          python3 - <<'PY'
+          import base64, hashlib, json, os, re
+          from datetime import date
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          text = Path('standard.txt').read_bytes()
+          meta = json.loads(Path('revision.json').read_text(encoding='utf-8'))
+          rev, updated = meta['revision'], meta['updated']
+          assert type(rev) is int and rev >= 1
+          assert date.fromisoformat(updated).isoformat() == updated
+          rows = text.decode('utf-8').split('\n')
+          assert rows[:4] == ['# Стандарт «Дороги к Старому мосту»', '',
+                              f'Ревизия: {rev}', f'Последнее обновление (UTC): {updated}']
+          body = '\n'.join([rows[0], *rows[4:]]).encode('utf-8')
+          assert hashlib.sha256(body).hexdigest() == meta['sha256']
+
+          api = 'https://api.github.com/repos/vetoi/pocket-foundry-docs/contents/standard.md'
+          headers = {'Authorization': 'Bearer ' + os.environ['GH_TOKEN'],
+                     'Accept': 'application/vnd.github+json',
+                     'Content-Type': 'application/json'}
+          try:
+              with urlopen(Request(api + '?ref=main', headers=headers), timeout=20) as r:
+                  old = json.load(r)
+          except HTTPError as e:
+              if e.code != 404:
+                  raise
+              old = None
+
+          data = {'message': f'Docs: revision {rev}', 'branch': 'main',
+                  'content': base64.b64encode(text).decode('ascii')}
+          if old is not None:
+              current = base64.b64decode(old['content'])
+              if current == text:
+                  print(f'Already up to date: revision {rev}')
+                  raise SystemExit(0)
+              previous = re.search(r'^Ревизия: (\d+)$', current.decode('utf-8'), re.M)
+              if not previous or int(previous[1]) >= rev:
+                  raise SystemExit('Existing file has the same, a newer, or an unknown revision; no write.')
+              data['sha'] = old['sha']
+
+          req = Request(api, data=json.dumps(data).encode(), headers=headers, method='PUT')
+          with urlopen(req, timeout=20) as r:
+              assert r.status in (200, 201)
+          print(f'Saved standard.md: revision {rev} ({updated})')
+          PY
