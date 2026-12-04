@@ -2,7 +2,7 @@ name: Sync docs mirror
 on:
   workflow_dispatch:
   schedule:
-    - cron: '23 * * * *'
+    - cron: '37 * * * *'
 permissions:
   contents: write
 concurrency:
